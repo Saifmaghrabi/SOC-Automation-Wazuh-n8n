@@ -1,0 +1,514 @@
+{
+  "name": "SOC Automation - Wazuh Indexer to n8n SOAR (Reconstructed)",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -1160,
+        -40
+      ],
+      "id": "d3685faf-25b9-4e45-93b8-1a314359c92c",
+      "name": "Manual Live Test"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1160,
+        -180
+      ],
+      "id": "315a5df5-f431-4ce4-9140-9b0b5d9a78e0",
+      "name": "Every 5 Minutes"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "e912afb9-10cf-42ea-964c-bd1d25277062",
+              "name": "indexer_url",
+              "value": "https://wazuh-indexer:9200",
+              "type": "string"
+            },
+            {
+              "id": "7aba6fec-a077-4eba-9453-866cfb463d82",
+              "name": "index_pattern",
+              "value": "wazuh-alerts-*",
+              "type": "string"
+            },
+            {
+              "id": "54dbcdae-ccb0-4be2-80b8-34bacc759329",
+              "name": "lookback_minutes",
+              "value": 10,
+              "type": "number"
+            },
+            {
+              "id": "6946ce9c-6330-4b8d-82df-21d2c20d8e93",
+              "name": "max_alerts",
+              "value": 100,
+              "type": "number"
+            },
+            {
+              "id": "145f462c-c717-4e42-b7e5-0e5f28957487",
+              "name": "high_threshold",
+              "value": 10,
+              "type": "number"
+            },
+            {
+              "id": "7895e454-5cd5-495c-a116-17a24f4384cd",
+              "name": "critical_threshold",
+              "value": 14,
+              "type": "number"
+            },
+            {
+              "id": "ce5d3b5b-7fbe-4166-80bd-94563d28df8a",
+              "name": "approved_benign_rule_ids",
+              "value": "5710,5501",
+              "type": "string"
+            },
+            {
+              "id": "b581f10c-e784-4804-998d-873536de0e67",
+              "name": "approved_benign_source_ips",
+              "value": "127.0.0.1,::1",
+              "type": "string"
+            },
+            {
+              "id": "9faef8d8-131c-48b8-a024-729567ef1f94",
+              "name": "escalation_webhook_url",
+              "value": "https://example.invalid/soc-escalation",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -920,
+        -100
+      ],
+      "id": "82af3427-6654-4bd9-9f74-61d1b6144b9e",
+      "name": "Configuration"
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $input.first().json;\nconst baseUrl = String(cfg.indexer_url || 'https://wazuh-indexer:9200').replace(/\\/+$/, '');\nconst indexPattern = String(cfg.index_pattern || 'wazuh-alerts-*');\nconst lookbackMinutes = Math.max(1, Number(cfg.lookback_minutes || 10));\nconst maxAlerts = Math.min(1000, Math.max(1, Number(cfg.max_alerts || 100)));\n\nreturn [{\n  json: {\n    ...cfg,\n    search_url: `${baseUrl}/${indexPattern}/_search`,\n    search_body: {\n      size: maxAlerts,\n      sort: [{ timestamp: { order: 'asc' } }],\n      query: {\n        range: {\n          timestamp: {\n            gte: `now-${lookbackMinutes}m`,\n            lt: 'now'\n          }\n        }\n      }\n    }\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -680,
+        -100
+      ],
+      "id": "44ecbfbf-1ac5-492b-8113-abae5f5bfe4e",
+      "name": "Build Indexer Search"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.search_url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.search_body }}",
+        "options": {
+          "allowUnauthorizedCerts": true,
+          "timeout": 30000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -420,
+        -100
+      ],
+      "id": "2b9b6e6a-d4c9-44e6-8211-5e39e88b715e",
+      "name": "Fetch Wazuh Alerts",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst cfg = $('Configuration').first().json;\nconst hits = response?.hits?.hits || [];\n\nif (!Array.isArray(hits) || hits.length === 0) {\n  return [];\n}\n\nreturn hits.map((hit) => ({\n  json: {\n    raw_source: hit._source || {},\n    _index_id: hit._id || '',\n    _index: hit._index || '',\n    _config: cfg\n  }\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -160,
+        -100
+      ],
+      "id": "cb2e95ad-b484-4ae9-ac06-0ae7436a7fed",
+      "name": "Extract Alert Hits"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nconst firstNonEmpty = (...values) => {\n  for (const value of values) {\n    if (value === 0) return value;\n    if (value !== undefined && value !== null && String(value).trim() !== '') return value;\n  }\n  return '';\n};\n\nconst toList = (value) => {\n  if (Array.isArray(value)) return value.map(String).filter(Boolean);\n  if (value === undefined || value === null || value === '') return [];\n  return String(value).split(',').map(v => v.trim()).filter(Boolean);\n};\n\nreturn items.map((item) => {\n  const wrapper = item.json || {};\n  const src = wrapper.raw_source || wrapper;\n  const cfg = wrapper._config || {\n    high_threshold: 10,\n    critical_threshold: 14,\n    approved_benign_rule_ids: '5710,5501',\n    approved_benign_source_ips: '127.0.0.1,::1'\n  };\n\n  const rule = src.rule || {};\n  const agent = src.agent || {};\n  const data = src.data || {};\n  const win = data.win || {};\n  const winSystem = win.system || {};\n  const winEventData = win.eventdata || {};\n  const decoder = src.decoder || {};\n\n  const eventTime = String(firstNonEmpty(src.timestamp, src['@timestamp'], new Date().toISOString()));\n  const ruleId = String(firstNonEmpty(rule.id, src.rule_id, 'unknown'));\n  const ruleLevel = Number(firstNonEmpty(rule.level, src.rule_level, 0)) || 0;\n  const ruleDescription = String(firstNonEmpty(rule.description, src.description, 'Wazuh security alert'));\n  const eventId = String(firstNonEmpty(winSystem.eventID, winSystem.eventId, data.event_id, src.event_id));\n  const sourceIp = String(firstNonEmpty(\n    data.srcip,\n    data.src_ip,\n    data.source_ip,\n    src.srcip,\n    src.source_ip,\n    winEventData.ipAddress,\n    winEventData.sourceAddress\n  ));\n  const destinationIp = String(firstNonEmpty(\n    data.dstip,\n    data.dst_ip,\n    data.destination_ip,\n    src.dstip,\n    src.destination_ip,\n    winEventData.destinationAddress\n  ));\n  const username = String(firstNonEmpty(\n    data.srcuser,\n    data.dstuser,\n    data.user,\n    src.username,\n    winEventData.targetUserName,\n    winEventData.subjectUserName\n  ));\n\n  const agentOs = String(firstNonEmpty(agent.os?.name, agent.os_name, '')).toLowerCase();\n  let platform = 'unknown';\n  if (data.win || agentOs.includes('windows')) platform = 'windows';\n  else if (agentOs.includes('linux') || decoder.name === 'sshd' || src.location?.includes('/var/log')) platform = 'linux';\n\n  const groups = toList(rule.groups).map(v => v.toLowerCase());\n  const desc = ruleDescription.toLowerCase();\n  const fullLogText = String(firstNonEmpty(src.full_log, src.fullLog, src.message, ''));\n  const combinedText = `${desc} ${fullLogText.toLowerCase()}`;\n  let eventType = 'general_security_alert';\n  if (eventId === '4625' || combinedText.includes('failed login') || combinedText.includes('logon failure')) {\n    eventType = 'authentication_failure';\n  } else if (eventId === '4740' || combinedText.includes('account lockout') || combinedText.includes('account locked')) {\n    eventType = 'account_lockout';\n  } else if (eventId === '4624' || combinedText.includes('successful logon')) {\n    eventType = 'authentication_success';\n  } else if (groups.includes('sshd') || combinedText.includes('sshd') || combinedText.includes('ssh')) {\n    eventType = combinedText.includes('fail') || combinedText.includes('invalid') ? 'ssh_authentication_failure' : 'ssh_security_event';\n  } else if (combinedText.includes('malware') || combinedText.includes('trojan') || combinedText.includes('virus')) {\n    eventType = 'malware_detection';\n  } else if (groups.includes('syscheck') || combinedText.includes('integrity') || combinedText.includes('file changed')) {\n    eventType = 'file_integrity_change';\n  } else if (combinedText.includes('scan') || combinedText.includes('port scan') || groups.includes('network')) {\n    eventType = 'network_scan';\n  }\n\n  const highThreshold = Number(cfg.high_threshold ?? 10);\n  const criticalThreshold = Number(cfg.critical_threshold ?? 14);\n  let severity = 'low';\n  if (ruleLevel >= criticalThreshold) severity = 'critical';\n  else if (ruleLevel >= highThreshold) severity = 'high';\n  else if (ruleLevel >= 7) severity = 'medium';\n\n  const approvedRuleIds = toList(cfg.approved_benign_rule_ids);\n  const approvedIps = toList(cfg.approved_benign_source_ips);\n  let suppressionReason = '';\n\n  // Conservative suppression: require a documented rule/IP pair, or a successful\n  // local logon from an approved loopback address. Never suppress high/critical alerts.\n  if (severity !== 'high' && severity !== 'critical') {\n    if (approvedRuleIds.includes(ruleId) && approvedIps.includes(sourceIp)) {\n      suppressionReason = 'Approved benign rule and source-IP pair';\n    } else if (eventType === 'authentication_success' && approvedIps.includes(sourceIp)) {\n      suppressionReason = 'Approved local successful-authentication event';\n    }\n  }\n\n  let status = 'analyst_review';\n  if (suppressionReason) status = 'suppressed';\n  else if (severity === 'high' || severity === 'critical') status = 'escalated';\n\n  const mitre = rule.mitre || {};\n  const mitreTactics = toList(firstNonEmpty(mitre.tactic, src.mitre?.tactic));\n  const mitreTechniques = toList(firstNonEmpty(mitre.id, mitre.technique, src.mitre?.id));\n\n  let riskScore = Math.min(100, Math.max(0, ruleLevel * 7));\n  if (eventType === 'account_lockout') riskScore = Math.min(100, riskScore + 8);\n  if (eventType === 'malware_detection') riskScore = Math.min(100, riskScore + 15);\n  if (eventType === 'network_scan') riskScore = Math.min(100, riskScore + 5);\n\n  const alertId = String(firstNonEmpty(\n    wrapper._index_id,\n    src.id,\n    src.alert_id,\n    `${eventTime}|${ruleId}|${agent.id || agent.name || 'unknown'}|${sourceIp || 'no-ip'}`\n  ));\n\n  return {\n    json: {\n      alert_id: alertId,\n      event_time: eventTime,\n      source: 'wazuh-indexer',\n      platform,\n      rule_id: ruleId,\n      rule_level: ruleLevel,\n      rule_description: ruleDescription,\n      severity,\n      event_type: eventType,\n      agent_id: String(firstNonEmpty(agent.id, src.agent_id)),\n      agent_name: String(firstNonEmpty(agent.name, src.agent_name, 'unknown-agent')),\n      source_ip: sourceIp,\n      destination_ip: destinationIp,\n      username,\n      event_id: eventId,\n      full_log: fullLogText,\n      status,\n      suppression_reason: suppressionReason,\n      risk_score: riskScore,\n      mitre_tactics: mitreTactics,\n      mitre_techniques: mitreTechniques,\n      raw_event: src\n    }\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        100,
+        -100
+      ],
+      "id": "511a8dd6-0734-4041-9758-b893790ab06c",
+      "name": "Normalize and Triage"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "1e0b2220-c7b2-4c1c-a071-9c0baa30a1ba",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "suppressed",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        360,
+        -100
+      ],
+      "id": "9a553133-ec28-4dfd-bebe-5b46d6aa320a",
+      "name": "Is Suppressed?"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "a541db83-b34d-4eb9-b9ca-d535a3a45c93",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "escalated",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        600,
+        40
+      ],
+      "id": "ce610bbd-c59c-4743-873b-fbd61df5130b",
+      "name": "Needs Escalation?"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO soc_alerts (\n  alert_id, event_time, source, platform, rule_id, rule_level,\n  rule_description, severity, event_type, agent_id, agent_name,\n  source_ip, destination_ip, username, event_id, full_log,\n  status, suppression_reason, risk_score, mitre_tactics,\n  mitre_techniques, raw_event, created_at, updated_at\n)\nVALUES (\n  $1, $2::timestamptz, $3, $4, $5, $6::integer,\n  $7, $8, $9, $10, $11,\n  NULLIF($12, '')::inet, NULLIF($13, '')::inet, NULLIF($14, ''), NULLIF($15, ''), $16,\n  $17, NULLIF($18, ''), $19::integer, $20::jsonb,\n  $21::jsonb, $22::jsonb, NOW(), NOW()\n)\nON CONFLICT (alert_id) DO UPDATE SET\n  event_time = EXCLUDED.event_time,\n  rule_level = EXCLUDED.rule_level,\n  rule_description = EXCLUDED.rule_description,\n  severity = EXCLUDED.severity,\n  event_type = EXCLUDED.event_type,\n  source_ip = EXCLUDED.source_ip,\n  destination_ip = EXCLUDED.destination_ip,\n  username = EXCLUDED.username,\n  full_log = EXCLUDED.full_log,\n  status = EXCLUDED.status,\n  suppression_reason = EXCLUDED.suppression_reason,\n  risk_score = EXCLUDED.risk_score,\n  mitre_tactics = EXCLUDED.mitre_tactics,\n  mitre_techniques = EXCLUDED.mitre_techniques,\n  raw_event = EXCLUDED.raw_event,\n  updated_at = NOW()\nRETURNING *;",
+        "options": {
+          "queryReplacement": "={{ [$json.alert_id, $json.event_time, $json.source, $json.platform, $json.rule_id, $json.rule_level, $json.rule_description, $json.severity, $json.event_type, $json.agent_id, $json.agent_name, $json.source_ip || '', $json.destination_ip || '', $json.username || '', $json.event_id || '', $json.full_log || '', $json.status, $json.suppression_reason || '', $json.risk_score, JSON.stringify($json.mitre_tactics || []), JSON.stringify($json.mitre_techniques || []), JSON.stringify($json.raw_event || {})] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        620,
+        -220
+      ],
+      "id": "38f32d78-20d1-4aa0-b1d7-179146523a9e",
+      "name": "Store Suppressed Alert"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO soc_alerts (\n  alert_id, event_time, source, platform, rule_id, rule_level,\n  rule_description, severity, event_type, agent_id, agent_name,\n  source_ip, destination_ip, username, event_id, full_log,\n  status, suppression_reason, risk_score, mitre_tactics,\n  mitre_techniques, raw_event, created_at, updated_at\n)\nVALUES (\n  $1, $2::timestamptz, $3, $4, $5, $6::integer,\n  $7, $8, $9, $10, $11,\n  NULLIF($12, '')::inet, NULLIF($13, '')::inet, NULLIF($14, ''), NULLIF($15, ''), $16,\n  $17, NULLIF($18, ''), $19::integer, $20::jsonb,\n  $21::jsonb, $22::jsonb, NOW(), NOW()\n)\nON CONFLICT (alert_id) DO UPDATE SET\n  event_time = EXCLUDED.event_time,\n  rule_level = EXCLUDED.rule_level,\n  rule_description = EXCLUDED.rule_description,\n  severity = EXCLUDED.severity,\n  event_type = EXCLUDED.event_type,\n  source_ip = EXCLUDED.source_ip,\n  destination_ip = EXCLUDED.destination_ip,\n  username = EXCLUDED.username,\n  full_log = EXCLUDED.full_log,\n  status = EXCLUDED.status,\n  suppression_reason = EXCLUDED.suppression_reason,\n  risk_score = EXCLUDED.risk_score,\n  mitre_tactics = EXCLUDED.mitre_tactics,\n  mitre_techniques = EXCLUDED.mitre_techniques,\n  raw_event = EXCLUDED.raw_event,\n  updated_at = NOW()\nRETURNING *;",
+        "options": {
+          "queryReplacement": "={{ [$json.alert_id, $json.event_time, $json.source, $json.platform, $json.rule_id, $json.rule_level, $json.rule_description, $json.severity, $json.event_type, $json.agent_id, $json.agent_name, $json.source_ip || '', $json.destination_ip || '', $json.username || '', $json.event_id || '', $json.full_log || '', $json.status, $json.suppression_reason || '', $json.risk_score, JSON.stringify($json.mitre_tactics || []), JSON.stringify($json.mitre_techniques || []), JSON.stringify($json.raw_event || {})] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        860,
+        -20
+      ],
+      "id": "8052b43e-2068-471e-b265-bdf2047365f2",
+      "name": "Store Escalated Alert"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO soc_alerts (\n  alert_id, event_time, source, platform, rule_id, rule_level,\n  rule_description, severity, event_type, agent_id, agent_name,\n  source_ip, destination_ip, username, event_id, full_log,\n  status, suppression_reason, risk_score, mitre_tactics,\n  mitre_techniques, raw_event, created_at, updated_at\n)\nVALUES (\n  $1, $2::timestamptz, $3, $4, $5, $6::integer,\n  $7, $8, $9, $10, $11,\n  NULLIF($12, '')::inet, NULLIF($13, '')::inet, NULLIF($14, ''), NULLIF($15, ''), $16,\n  $17, NULLIF($18, ''), $19::integer, $20::jsonb,\n  $21::jsonb, $22::jsonb, NOW(), NOW()\n)\nON CONFLICT (alert_id) DO UPDATE SET\n  event_time = EXCLUDED.event_time,\n  rule_level = EXCLUDED.rule_level,\n  rule_description = EXCLUDED.rule_description,\n  severity = EXCLUDED.severity,\n  event_type = EXCLUDED.event_type,\n  source_ip = EXCLUDED.source_ip,\n  destination_ip = EXCLUDED.destination_ip,\n  username = EXCLUDED.username,\n  full_log = EXCLUDED.full_log,\n  status = EXCLUDED.status,\n  suppression_reason = EXCLUDED.suppression_reason,\n  risk_score = EXCLUDED.risk_score,\n  mitre_tactics = EXCLUDED.mitre_tactics,\n  mitre_techniques = EXCLUDED.mitre_techniques,\n  raw_event = EXCLUDED.raw_event,\n  updated_at = NOW()\nRETURNING *;",
+        "options": {
+          "queryReplacement": "={{ [$json.alert_id, $json.event_time, $json.source, $json.platform, $json.rule_id, $json.rule_level, $json.rule_description, $json.severity, $json.event_type, $json.agent_id, $json.agent_name, $json.source_ip || '', $json.destination_ip || '', $json.username || '', $json.event_id || '', $json.full_log || '', $json.status, $json.suppression_reason || '', $json.risk_score, JSON.stringify($json.mitre_tactics || []), JSON.stringify($json.mitre_techniques || []), JSON.stringify($json.raw_event || {})] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        860,
+        120
+      ],
+      "id": "641c675d-60a6-40b3-a855-da16e73544fa",
+      "name": "Store Analyst Review"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Configuration').first().json.escalation_webhook_url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {alert_id: $json.alert_id, event_time: $json.event_time, severity: $json.severity, risk_score: $json.risk_score, rule_id: $json.rule_id, rule_description: $json.rule_description, agent_name: $json.agent_name, source_ip: $json.source_ip, status: $json.status} }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1100,
+        -20
+      ],
+      "id": "b16a0b64-5588-43e6-a6f2-7cf317614792",
+      "name": "Optional Escalation Webhook",
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "content": "## 1. Configure access\n- Edit the **Configuration** node.\n- Create an **HTTP Basic Auth** credential for the Wazuh Indexer.\n- Select that credential in **Fetch Wazuh Alerts**.\n- Create/select the same PostgreSQL credential in all three database nodes.",
+        "height": 260,
+        "width": 460,
+        "color": 5
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1180,
+        -500
+      ],
+      "id": "99f94fdf-2892-47d8-b495-5eaec5793a61",
+      "name": "Setup Note"
+    },
+    {
+      "parameters": {
+        "content": "## 2. Security defaults\nThe workflow queries `wazuh-alerts-*` with a rolling lookback window. Duplicate alerts are handled by `ON CONFLICT`. TLS verification is relaxed for common local labs; use a trusted CA and disable that option in production.",
+        "height": 260,
+        "width": 460,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -660,
+        -500
+      ],
+      "id": "e9ab8a9f-bd11-4744-a25a-cbb6970ad58f",
+      "name": "Security Note"
+    },
+    {
+      "parameters": {
+        "content": "## 3. Triage outcomes\n- **Suppressed:** only documented low/medium benign cases.\n- **Analyst review:** low/medium events.\n- **Escalated:** high/critical events.\nThe notification node is disabled by default to prevent accidental outbound calls.",
+        "height": 260,
+        "width": 480,
+        "color": 4
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        100,
+        -500
+      ],
+      "id": "78a2a22a-3b8d-4a51-a62d-f2c9136dab07",
+      "name": "Triage Note"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Live Test": {
+      "main": [
+        [
+          {
+            "node": "Configuration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every 5 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Configuration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Configuration": {
+      "main": [
+        [
+          {
+            "node": "Build Indexer Search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Indexer Search": {
+      "main": [
+        [
+          {
+            "node": "Fetch Wazuh Alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Wazuh Alerts": {
+      "main": [
+        [
+          {
+            "node": "Extract Alert Hits",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Alert Hits": {
+      "main": [
+        [
+          {
+            "node": "Normalize and Triage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize and Triage": {
+      "main": [
+        [
+          {
+            "node": "Is Suppressed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Suppressed?": {
+      "main": [
+        [
+          {
+            "node": "Store Suppressed Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Needs Escalation?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Escalation?": {
+      "main": [
+        [
+          {
+            "node": "Store Escalated Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Store Analyst Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Escalated Alert": {
+      "main": [
+        [
+          {
+            "node": "Optional Escalation Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "tags": []
+}
